@@ -1,0 +1,286 @@
+import pandas as pd
+import numpy as np
+import matplotlib.pyplot as plt
+import seaborn as sns
+from sklearn.preprocessing import StandardScaler
+from sklearn.cluster import KMeans
+from sklearn.metrics import silhouette_score
+import pickle
+
+import warnings
+warnings.filterwarnings("ignore")
+
+
+# 1. Load the dataset
+df = pd.read_csv('online_retail.csv')
+
+
+df.head()
+
+
+
+
+
+df.info()
+
+
+# 1. Load the dataset
+df = pd.read_csv('online_retail.csv')
+
+# 2. Remove rows with missing CustomerID
+df = df.dropna(subset=['CustomerID'])
+
+# 3. Exclude cancelled invoices (InvoiceNo starting with 'C')
+df = df[~df['InvoiceNo'].astype(str).str.startswith('C')]
+
+# 4. Remove negative or zero quantities and prices
+df = df[(df['Quantity'] > 0) & (df['UnitPrice'] > 0)]
+
+# Convert InvoiceDate to datetime and create TotalAmount
+df['InvoiceDate'] = pd.to_datetime(df['InvoiceDate'])
+df['TotalAmount'] = df['Quantity'] * df['UnitPrice']
+
+
+
+
+
+# Calculate Recency reference date (Latest purchase date in dataset)
+latest_date = df['InvoiceDate'].max()
+
+# Aggregate per customer
+rfm = df.groupby('CustomerID').agg({
+    'InvoiceDate': lambda x: (latest_date - x.max()).days,
+    'InvoiceNo': 'nunique',
+    'TotalAmount': 'sum'
+}).reset_index()
+
+rfm.columns = ['CustomerID', 'Recency', 'Frequency', 'Monetary']
+
+
+
+
+
+# 1. Transaction volume by country
+country_counts = df['Country'].value_counts().reset_index()
+country_counts.columns = ['Country', 'Count']
+fig, ax = plt.subplots(figsize=(10, 6))
+sns.barplot(data=country_counts.head(10), x='Count', y='Country', ax=ax, palette='viridis')
+ax.set_title('Top 10 Countries by Transaction Volume')
+plt.tight_layout()
+plt.show()
+
+
+
+
+
+# 2. Identify top-selling products
+top_products = df.groupby('Description')['Quantity'].sum().reset_index()
+top_products = top_products.sort_values(by='Quantity', ascending=False).head(10)
+fig, ax = plt.subplots(figsize=(10, 6))
+sns.barplot(data=top_products, x='Quantity', y='Description', ax=ax, palette='magma')
+ax.set_title('Top 10 Selling Products by Quantity')
+plt.tight_layout()
+plt.show()
+
+
+
+
+
+# 3. Visualize purchase trends over time
+df['YearMonth'] = df['InvoiceDate'].dt.to_period('M')
+monthly_sales = df.groupby('YearMonth')['TotalAmount'].sum().reset_index()
+monthly_sales['YearMonth'] = monthly_sales['YearMonth'].astype(str)
+fig, ax = plt.subplots(figsize=(12, 6))
+sns.lineplot(data=monthly_sales, x='YearMonth', y='TotalAmount', marker='o', ax=ax, color='b', linewidth=2)
+ax.set_title('Monthly Purchase Trends (Total Revenue)')
+ax.set_xticklabels(monthly_sales['YearMonth'], rotation=45)
+plt.tight_layout()
+plt.show()
+
+
+
+
+
+# 4. Inspect monetary distribution per transaction and customer
+invoice_monetary = df.groupby('InvoiceNo')['TotalAmount'].sum().reset_index()
+customer_monetary = df.groupby('CustomerID')['TotalAmount'].sum().reset_index()
+fig, axes = plt.subplots(1, 2, figsize=(14, 6))
+sns.histplot(invoice_monetary['TotalAmount'], bins=50, ax=axes[0], kde=True, color='purple')
+axes[0].set_title('Distribution of Monetary value per Transaction (Log Scale)')
+axes[0].set_xscale('log')
+axes[0].set_xlabel('Total Amount per Invoice (Log)')
+sns.histplot(customer_monetary['TotalAmount'], bins=50, ax=axes[1], kde=True, color='teal')
+axes[1].set_title('Distribution of Monetary value per Customer (Log Scale)')
+axes[1].set_xscale('log')
+axes[1].set_xlabel('Total Amount per Customer (Log)')
+plt.tight_layout()
+plt.show()
+
+
+
+
+
+# 5. RFM distributions
+fig, axes = plt.subplots(1, 3, figsize=(18, 5))
+sns.histplot(rfm['Recency'], bins=30, ax=axes[0], kde=True, color='salmon')
+axes[0].set_title('Recency Distribution')
+sns.histplot(rfm['Frequency'], bins=30, ax=axes[1], kde=True, color='skyblue')
+axes[1].set_title('Frequency Distribution (Log Scale)')
+axes[1].set_xscale('log')
+sns.histplot(rfm['Monetary'], bins=30, ax=axes[2], kde=True, color='olive')
+axes[2].set_title('Monetary Distribution (Log Scale)')
+axes[2].set_xscale('log')
+plt.tight_layout()
+plt.show()
+
+
+
+
+
+# 8. Product recommendation heatmap / similarity matrix
+top15_desc = df['Description'].value_counts().head(15).index.tolist()
+df_top15 = df[df['Description'].isin(top15_desc)]
+pivot = pd.crosstab(df_top15['InvoiceNo'], df_top15['Description'])
+corr_matrix = pivot.corr()
+fig, ax = plt.subplots(figsize=(12, 10))
+sns.heatmap(corr_matrix, annot=True, fmt=".2f", cmap='coolwarm', ax=ax, cbar=True, annot_kws={"size": 8})
+ax.set_title('Product Co-occurrence Heatmap (Top 15 Products)')
+plt.tight_layout()
+plt.show()
+
+
+
+
+
+# 2️⃣ Standardize/Normalize the RFM values (applying log transform first due to high skewness)
+rfm_log = rfm[['Recency', 'Frequency', 'Monetary']].copy()
+rfm_log['Recency'] = np.log1p(rfm_log['Recency'])
+rfm_log['Frequency'] = np.log1p(rfm_log['Frequency'])
+rfm_log['Monetary'] = np.log1p(rfm_log['Monetary'])
+
+
+
+
+
+scaler = StandardScaler()
+rfm_scaled = scaler.fit_transform(rfm_log)
+
+
+
+
+
+# 4️⃣ Elbow Method & Silhouette Score
+inertia = []
+silhouette_scores = []
+k_range = range(2, 11)
+for k in k_range:
+    kmeans = KMeans(n_clusters=k, random_state=42, n_init=10)
+    kmeans.fit(rfm_scaled)
+    inertia.append(kmeans.inertia_)
+    silhouette_scores.append(silhouette_score(rfm_scaled, kmeans.labels_))
+
+
+
+
+
+# Elbow Curve plot
+fig, ax1 = plt.subplots(figsize=(10, 5))
+color = 'tab:red'
+ax1.set_xlabel('Number of Clusters (k)')
+ax1.set_ylabel('Inertia (SSE)', color=color)
+ax1.plot(k_range, inertia, marker='o', color=color)
+ax1.tick_params(axis='y', labelcolor=color)
+ax2 = ax1.twinx()  
+color = 'tab:blue'
+ax2.set_ylabel('Silhouette Score', color=color)
+ax2.plot(k_range, silhouette_scores, marker='x', color=color, linestyle='--')
+ax2.tick_params(axis='y', labelcolor=color)
+plt.title('Elbow Method and Silhouette Score for Optimal k')
+plt.tight_layout()
+plt.show()
+
+
+
+
+
+# 5️⃣ Run Clustering for k=4
+kmeans_4 = KMeans(n_clusters=4, random_state=42, n_init=10)
+rfm['Cluster'] = kmeans_4.fit_predict(rfm_scaled)
+
+# Map clusters to descriptive customer segment labels
+cluster_map = {
+    3: 'High-Value',
+    1: 'Regular',
+    0: 'Occasional',
+    2: 'At-Risk'
+}
+rfm['Segment'] = rfm['Cluster'].map(cluster_map)
+
+
+
+
+
+# Save Customer Cluster Profiles Visualization
+profile_melted = rfm.groupby('Segment').agg({
+    'Recency': 'mean', 'Frequency': 'mean', 'Monetary': 'mean'
+}).reset_index()
+
+
+
+
+
+fig, axes = plt.subplots(1, 3, figsize=(18, 5))
+order = ['High-Value', 'Regular', 'Occasional', 'At-Risk']
+sns.barplot(data=profile_melted, x='Segment', y='Recency', order=order, ax=axes[0], palette='Set2')
+axes[0].set_title('Average Recency (Days)')
+sns.barplot(data=profile_melted, x='Segment', y='Frequency', order=order, ax=axes[1], palette='Set2')
+axes[1].set_title('Average Frequency (Transactions)')
+sns.barplot(data=profile_melted, x='Segment', y='Monetary', order=order, ax=axes[2], palette='Set2')
+axes[2].set_title('Average Monetary (Total Spend)')
+plt.tight_layout()
+plt.show()
+
+
+
+
+
+# 6️⃣ Visualize the clusters using a 3D scatter plot of RFM scores
+fig = plt.figure(figsize=(10, 8))
+ax = fig.add_subplot(111, projection='3d')
+colors = {'High-Value': 'red', 'Regular': 'blue', 'Occasional': 'green', 'At-Risk': 'gray'}
+for segment, color in colors.items():
+    subset = rfm[rfm['Segment'] == segment]
+    ax.scatter(subset['Recency'], np.log1p(subset['Frequency']), np.log1p(subset['Monetary']), 
+               c=color, label=segment, alpha=0.6, edgecolors='w', s=40)
+ax.set_xlabel('Recency (Days)')
+ax.set_ylabel('Log(Frequency)')
+ax.set_zlabel('Log(Monetary)')
+ax.set_title('3D Visualization of Customer Clusters')
+ax.legend()
+plt.tight_layout()
+plt.show()
+
+
+
+
+
+# 7️⃣ Save the best performing model for streamlit usage
+model_data = {
+    'scaler': scaler,
+    'kmeans': kmeans_4,
+    'cluster_map': cluster_map
+}
+with open('rfm_kmeans_model.pkl', 'wb') as f:
+    pickle.dump(model_data, f)
+
+# Export the final labeled customer data
+rfm.to_csv('online_retail_customer_clusters.csv', index=False)
+
+
+
+
+
+rfm.recency
+
+
+
